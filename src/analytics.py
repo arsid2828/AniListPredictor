@@ -445,3 +445,35 @@ def compute_activity_stats(activities, media_type="ANIME", anime_reference_minut
             'titles': max_day_row['title']
         }
     }
+
+
+def compute_annual_episode_goal(rows, year, target, as_of):
+    """Calculate the required pace at the start of each day and the latest progress."""
+    start = pd.Timestamp(year=year, month=1, day=1)
+    end = pd.Timestamp(year=year, month=12, day=31)
+    as_of = pd.Timestamp(as_of).normalize()
+    dates = pd.date_range(start, min(as_of, end), freq="D")
+
+    anime_rows = rows.loc[rows["media_type"] == "ANIME"]
+    daily_counts = anime_rows.groupby(pd.to_datetime(anime_rows["date"]))["episodes"].sum()
+    timeline = pd.DataFrame({
+        "date": dates,
+        "episodes_watched": daily_counts.reindex(dates, fill_value=0).to_numpy(),
+    })
+    timeline["watched_before_day"] = timeline["episodes_watched"].cumsum().shift(1, fill_value=0)
+    timeline["episodes_left"] = (target - timeline["watched_before_day"]).clip(lower=0)
+    timeline["days_left"] = (end - timeline["date"]).dt.days + 1
+    timeline["required_pace"] = timeline["episodes_left"] / timeline["days_left"]
+
+    watched = int(timeline["episodes_watched"].sum())
+    episodes_left = max(0, target - watched)
+    days_left = max(0, (end - max(start, as_of)).days + 1)
+    required_pace = episodes_left / days_left if days_left else (0.0 if episodes_left == 0 else None)
+
+    return {
+        "timeline": timeline,
+        "watched": watched,
+        "episodes_left": episodes_left,
+        "days_left": days_left,
+        "required_pace": required_pace,
+    }

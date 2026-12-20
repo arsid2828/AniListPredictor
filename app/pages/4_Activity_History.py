@@ -2,6 +2,7 @@ import json
 import logging
 import sys
 import time
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
@@ -24,7 +25,7 @@ from shared import (
     render_app_disclaimer,
     render_user_badge,
 )
-from src.analytics import compute_activity_stats
+from src.analytics import compute_activity_stats, compute_annual_episode_goal
 from src.api import CACHE_DIR, fetch_user_activity_history, get_last_api_error
 
 logger = logging.getLogger(__name__)
@@ -113,6 +114,91 @@ def _render_combined_bar(period_stats, x_col, title):
     )
     fig.update_layout(height=420, legend=dict(orientation="h", yanchor="bottom", y=1.02))
     return fig
+
+
+def _render_annual_anime_goal(rows, username):
+    st.markdown("---")
+    st.subheader("🎯 Annual Anime Episode Goal")
+
+    anime_rows = rows.loc[rows["media_type"] == "ANIME"]
+    if anime_rows.empty:
+        st.info("Load your anime activity history to calculate an annual episode goal.")
+        return
+
+    today = date.today()
+    first_year = min(today.year, int(anime_rows["year"].min()))
+    profile_key = username.lower()
+    goals = st.session_state.setdefault("annual_anime_goals", {}).setdefault(profile_key, {})
+
+    year_col, goal_col = st.columns(2)
+    with year_col:
+        year = st.selectbox(
+            "Goal year",
+            options=list(range(today.year, first_year - 1, -1)),
+            key=f"annual_anime_goal_year_{profile_key}",
+        )
+    with goal_col:
+        target = st.number_input(
+            "Episode target",
+            min_value=1,
+            value=goals.get(year, 1000),
+            step=1,
+            key=f"annual_anime_goal_{profile_key}_{year}",
+        )
+    goals[year] = target
+
+    result = compute_annual_episode_goal(rows, year, target, as_of=today)
+    timeline = result["timeline"]
+    watched_col, remaining_col, days_col, pace_col = st.columns(4)
+    watched_col.metric("Episodes watched", f"{result['watched']:,} / {target:,}")
+    remaining_col.metric("Episodes remaining", f"{result['episodes_left']:,}")
+    days_col.metric("Days left", result["days_left"], help="Includes today for the current year.")
+    pace = result["required_pace"]
+    pace_col.metric("Episodes/day needed", f"{pace:.2f}" if pace is not None else "—")
+
+    if result["episodes_left"] == 0:
+        st.success("Goal reached!")
+    elif result["days_left"] == 0:
+        st.info(f"The year ended {result['episodes_left']:,} episodes short of your goal.")
+
+    st.caption(
+        "Counts actual anime episodes recorded in your history. The chart shows the pace needed at the "
+        "start of each day, using episodes watched through the previous day. The current year's totals also include today's activity."
+    )
+
+    fig = go.Figure(go.Scatter(
+        x=timeline["date"],
+        y=timeline["required_pace"],
+        mode="lines+markers",
+        line=dict(color=ANIME_COLOR, width=2.5),
+        marker=dict(size=4),
+        customdata=timeline[["watched_before_day", "episodes_left", "days_left"]],
+        hovertemplate=(
+            "<b>%{x|%d %b %Y}</b><br>"
+            "Required pace: %{y:.2f} episodes/day<br>"
+            "Watched before this day: %{customdata[0]:,d}<br>"
+            "Episodes remaining: %{customdata[1]:,d}<br>"
+            "Days remaining: %{customdata[2]:,d}<extra></extra>"
+        ),
+        name="Required pace",
+    ))
+    initial_pace = timeline["required_pace"].iloc[0]
+    fig.add_hline(
+        y=initial_pace,
+        line_dash="dash",
+        line_color="#94a3b8",
+        annotation_text=f"Initial pace: {initial_pace:.2f} episodes/day",
+        annotation_position="top right",
+    )
+    fig.update_layout(
+        title=f"Daily pace needed to reach your {year} goal",
+        template="plotly_dark",
+        xaxis_title="Date",
+        yaxis_title="Episodes/day",
+        yaxis_rangemode="nonnegative",
+        height=440,
+    )
+    st.plotly_chart(fig, width="stretch")
 
 
 st.set_page_config(page_title="Activity History", layout="wide", page_icon="📔")
@@ -297,6 +383,9 @@ try:
             This keeps the mixed charts more faithful to real consumption time without making movies and long-form reading look identical to short TV episodes.
             """
         )
+
+    if "ANIME" in selected_modes:
+        _render_annual_anime_goal(all_rows, username)
 
 except Exception:
     logger.exception("Error generating activity statistics.")
